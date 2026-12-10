@@ -1,0 +1,13 @@
+name = "key-system"
+main = "worker.js"
+compatibility_date = "2024-11-01"
+
+# npx wrangler kv namespace create KEYS   -> paste the id below
+kv_namespaces = [
+  { binding = "KEYS", id = "PASTE_KV_ID_HERE" }
+]
+
+[vars]
+HUB_NAME   = "My Hub"
+FREE_HOURS = "24"   # life of a free key
+WAIT_SEC   = "15"   # wait time on the get-key page
