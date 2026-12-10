@@ -1,4 +1,3 @@
-
 local ggh = {Version = "1.0"}
 
 -- key system settings: change them from your own script before calling ggh:Load()
@@ -1997,72 +1996,149 @@ do -- T:toggle("Fly", function(v) end)  ->  the text is used as the key
 	end
 end
 
--- colour picker: a pill with the colour + hex; opens a panel with quick colours and a hex box
--- T:colorpicker("ESP colour", "EspColor", function(c3) end)   (S[key] keeps the hex, e.g. "FF3B30")
-local PICKS = {"FF3B30", "FF9500", "FFD60A", "30D158", "00E0D0", "0A84FF", "5E5CE6", "BF5AF2", "FF6FAE", "FFFFFF", "A1A1AA", "3A3A3C", "000000",
-	"FF8A80", "C6FF3D", "5CE1FF"}
-function UI.el:colorpicker(text, key, cb, d)
-	if not hex(S[key]) then S[key] = "FFFFFF" end
+-- colour picker: a pill with the colour + hex. It opens a panel with a saturation/brightness square, a rainbow hue bar,
+-- quick colours and a hex box.   T:colorpicker("ESP colour", "EspColor", function(c3) end)   (S[key] keeps the hex, e.g. "FF3B30")
+local QUICK = {"FF3B30", "FF9500", "FFD60A", "30D158", "00E0D0", "0A84FF", "BF5AF2",
+	"FF6FAE", "FF8A80", "C6FF3D", "5CFFA8", "5CE1FF", "8FB0FF", "E58CFF",
+	"7A0F1A", "7A3E0B", "6B5A00", "0E5A2A", "0B5560", "14307A", "3D1070"}
+function UI.el:colorpicker(text, key, cb, d, store)
+	store = store or S
+	if not hex(store[key]) then store[key] = "FFFFFF" end
+	local hsv = {h = 0, s = 0, v = 100} -- h 0-360, s 0-100, v 0-100
+	local function cur() return hex(store[key]) or WHITE end
+	local function readHSV()
+		local h, s, v = cur():ToHSV()
+		hsv.h, hsv.s, hsv.v = math.floor(h * 360 + 0.5) % 360, math.floor(s * 100 + 0.5), math.floor(v * 100 + 0.5)
+	end
+	readHSV()
+
 	local f = row(self, 40)
-	lbl(f, text, 170).Size = UDim2.new(1, -170, 0, 40)
+	lbl(f, text, 170).Size = UDim2.new(1, -170, 0, 40) -- stays in the top 40px while the card grows
+
+	-- header pill: current colour + hex, click to open / close
 	local b = inst("TextButton", {Text = "", AutoButtonColor = false, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 7), Size = UDim2.fromOffset(132, 26)}, f)
 	corner(b, "pill") liquid(b) pressable(b)
-	local dot = inst("Frame", {Position = UDim2.fromOffset(8, 5), Size = UDim2.fromOffset(16, 16), BorderSizePixel = 0, ZIndex = 2}, b)
+	local dot = inst("Frame", {Position = UDim2.fromOffset(8, 5), Size = UDim2.fromOffset(16, 16), BorderSizePixel = 0, BackgroundColor3 = cur(), ZIndex = 2}, b)
 	corner(dot, "pill") rim(dot, 0.5)
-	local head = th(inst("TextLabel", {FontFace = face(MED), TextSize = 12, BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left,
+	local head = th(inst("TextLabel", {FontFace = face(MED), TextSize = 12, BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
 		Position = UDim2.fromOffset(30, 0), Size = UDim2.new(1, -50, 1, 0), ZIndex = 2}, b), "TextColor3", "text")
 	local arrow, setArrow = chevron(b, "muted", "down")
 	arrow.Position = UDim2.new(1, -15, 0.5, 0)
-	local body = inst("Frame", {BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 40), Size = UDim2.new(1, 0, 0, 0), ClipsDescendants = true, Visible = false}, f)
-	local inner = inst("Frame", {BackgroundTransparency = 1, Position = UDim2.fromOffset(16, 4), Size = UDim2.new(1, -32, 0, 0), AutomaticSize = Enum.AutomaticSize.Y}, body)
-	local innerLay = inst("UIListLayout", {Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder}, inner)
-	local grid = inst("Frame", {BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1}, inner)
-	inst("UIGridLayout", {CellSize = UDim2.fromOffset(24, 24), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder}, grid)
-	local box = th(th(inst("TextBox", {Text = "", PlaceholderText = "#RRGGBB", FontFace = face(SEMI), TextSize = 12, ClearTextOnFocus = false, BorderSizePixel = 0,
-		Size = UDim2.new(1, 0, 0, 26), LayoutOrder = 2}, inner), "TextColor3", "text"), "PlaceholderColor3", "muted")
-	inst("UISizeConstraint", {MaxSize = Vector2.new(220, 26)}, box)
-	corner(box, "pill") liquid(box)
-	local function paint()
-		local c = hex(S[key]) or WHITE
+
+	local body = inst("Frame", {BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 40), Size = UDim2.new(1, 0, 0, 0), ClipsDescendants = true, Visible = false}, f)
+
+	-- square: saturation left -> right, brightness bottom -> top
+	local SQ = 120
+	local sv = inst("Frame", {Position = UDim2.fromOffset(16, 8), Size = UDim2.fromOffset(SQ, SQ), BackgroundColor3 = Color3.fromHSV(0, 1, 1), BorderSizePixel = 0, Active = true}, body)
+	corner(sv, 10) rim(sv, 0.7)
+	local white = inst("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = WHITE, BorderSizePixel = 0, ZIndex = 2, Active = false}, sv)
+	corner(white, 10)
+	inst("UIGradient", {Transparency = NumberSequence.new(0, 1)}, white)
+	local black = inst("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, ZIndex = 3, Active = false}, sv)
+	corner(black, 10)
+	inst("UIGradient", {Rotation = 90, Transparency = NumberSequence.new(1, 0)}, black)
+	local mk = inst("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(14, 14), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 5, Active = false}, sv)
+	corner(mk, "pill")
+	inst("UIStroke", {Color = WHITE, Thickness = 2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, mk)
+	local mkOut = inst("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(18, 18), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 5, Active = false}, mk)
+	corner(mkOut, "pill")
+	inst("UIStroke", {Color = Color3.new(0, 0, 0), Thickness = 1, Transparency = 0.55, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, mkOut)
+
+	-- hue bar: a smooth rainbow
+	local hb = inst("Frame", {Position = UDim2.fromOffset(146, 8), Size = UDim2.fromOffset(14, SQ), BackgroundColor3 = WHITE, BorderSizePixel = 0, Active = true}, body)
+	corner(hb, "pill")
+	local kps = {}
+	for i = 0, 6 do kps[#kps + 1] = ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i == 6 and 0 or i / 6, 1, 1)) end
+	inst("UIGradient", {Rotation = 90, Color = ColorSequence.new(kps)}, hb)
+	local hk = inst("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(20, 8), BackgroundColor3 = WHITE, BorderSizePixel = 0, ZIndex = 3, Active = false}, hb)
+	corner(hk, "pill")
+	inst("UIStroke", {Color = Color3.new(0, 0, 0), Thickness = 1, Transparency = 0.55, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, hk)
+
+	-- quick colours + hex box
+	local sw = inst("Frame", {BackgroundTransparency = 1, Position = UDim2.fromOffset(176, 8), Size = UDim2.new(1, -192, 0, 90)}, body)
+	inst("UIGridLayout", {CellSize = UDim2.fromOffset(26, 26), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder}, sw)
+	local box = th(th(inst("TextBox", {Text = "", PlaceholderText = "#RRGGBB", FontFace = face(SEMI), TextSize = 12, Position = UDim2.fromOffset(176, 104),
+		Size = UDim2.new(1, -192, 0, 26), ClearTextOnFocus = false, ClipsDescendants = true, BorderSizePixel = 0,
+		TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center}, body), "TextColor3", "text"), "PlaceholderColor3", "muted")
+	inst("UISizeConstraint", {MaxSize = Vector2.new(218, 26)}, box)
+	corner(box, "pill")
+	liquid(box)
+
+	-- everything on screen follows hsv / the stored colour
+	local function paintAll()
+		local c = cur()
 		dot.BackgroundColor3 = c
 		head.Text = "#" .. c:ToHex():upper()
 		box.Text = head.Text
+		sv.BackgroundColor3 = Color3.fromHSV((hsv.h % 360) / 360, 1, 1)
+		mk.Position = UDim2.fromScale(hsv.s / 100, 1 - hsv.v / 100)
+		hk.Position = UDim2.fromScale(0.5, hsv.h / 360)
 	end
-	local function setColor(c)
-		S[key] = c:ToHex():upper()
-		paint()
+	local function push(c)
+		store[key] = c:ToHex():upper()
 		if cb then cb(c) end
 	end
-	for i, h in ipairs(PICKS) do
-		local bt = inst("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = hex(h), BorderSizePixel = 0, LayoutOrder = i}, grid)
+	local function fromHSV() push(Color3.fromHSV((hsv.h % 360) / 360, hsv.s / 100, hsv.v / 100)) paintAll() end
+	local function setColor(c) push(c) readHSV() paintAll() end
+	for i, h in ipairs(QUICK) do
+		local bt = inst("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = hex(h), BorderSizePixel = 0, LayoutOrder = i}, sw)
 		corner(bt, "pill") rim(bt, 0.5) pressable(bt)
 		bt.MouseButton1Click:Connect(function() setColor(hex(h)) end)
 	end
-	box.FocusLost:Connect(function() local c = hex((box.Text:gsub("#", ""))) if c then setColor(c) else paint() end end)
-	local open = false
+	box.FocusLost:Connect(function()
+		local c = hex((box.Text:gsub("#", "")))
+		if c then setColor(c) else paintAll() end
+	end)
+
+	-- dragging (ratios only, so the menu's scale doesn't matter)
+	local drag = nil
+	local page = self.scroller or self.page -- the page scrolls on touch drags, so it is locked while a colour is being dragged
+	local function pickSV(p)
+		hsv.s = math.floor(math.clamp((p.X - sv.AbsolutePosition.X) / math.max(sv.AbsoluteSize.X, 1), 0, 1) * 100 + 0.5)
+		hsv.v = math.floor((1 - math.clamp((p.Y - sv.AbsolutePosition.Y) / math.max(sv.AbsoluteSize.Y, 1), 0, 1)) * 100 + 0.5)
+		fromHSV()
+	end
+	local function pickHue(p)
+		hsv.h = math.floor(math.clamp((p.Y - hb.AbsolutePosition.Y) / math.max(hb.AbsoluteSize.Y, 1), 0, 1) * 360 + 0.5)
+		fromHSV()
+	end
+	local function isPress(i) return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch end
+	sv.InputBegan:Connect(function(i) if isPress(i) then drag = "sv" page.ScrollingEnabled = false pickSV(i.Position) end end)
+	hb.InputBegan:Connect(function(i) if isPress(i) then drag = "hue" page.ScrollingEnabled = false pickHue(i.Position) end end)
+	conn(UIS.InputChanged, function(i)
+		if i.UserInputType ~= Enum.UserInputType.MouseMovement and i.UserInputType ~= Enum.UserInputType.Touch then return end
+		if drag == "sv" then pickSV(i.Position) elseif drag == "hue" then pickHue(i.Position) end
+	end)
+	conn(UIS.InputEnded, function(i) if isPress(i) then drag = nil page.ScrollingEnabled = true end end)
+
+	-- open / close: one number drives the card height and the body, like the dropdown
+	local TARGET, open = 138, false
 	local hv = inst("NumberValue", {Value = 0}, f)
-	hv.Changed:Connect(function() f.Size = UDim2.new(1, 0, 0, 40 + hv.Value) body.Size = UDim2.new(1, 0, 0, hv.Value) end)
-	local function target() return innerLay.AbsoluteContentSize.Y / math.max(fit.Scale, 0.1) + 14 end
+	hv.Changed:Connect(function()
+		f.Size = UDim2.new(1, 0, 0, 40 + hv.Value)
+		body.Size = UDim2.new(1, 0, 0, hv.Value)
+	end)
 	local function setOpen(on)
 		if on == open then return end
 		open = on
 		setArrow(on and "up" or "down")
+		drag = nil page.ScrollingEnabled = true
 		if on then
 			if UI.openChoice then UI.openChoice.close() end
 			UI.openChoice = {close = function() setOpen(false) end, f = f}
 			body.Visible = true
-			tween(hv, 0.3, {Value = target()})
+			tween(hv, 0.3, {Value = TARGET})
 		else
 			if UI.openChoice and UI.openChoice.f == f then UI.openChoice = nil end
 			tween(hv, 0.22, {Value = 0}).Completed:Connect(function() if not open then body.Visible = false end end)
 		end
 	end
-	-- the grid wraps differently when the menu is resized: keep the open panel the right height
-	innerLay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function() if open then hv.Value = target() end end)
 	b.MouseButton1Click:Connect(function() setOpen(not open) end)
-	paint()
-	UI.refresh[#UI.refresh + 1] = paint
-	return paint
+
+	paintAll()
+	local function refresh() readHSV() paintAll() end
+	UI.refresh[#UI.refresh + 1] = refresh
+	return refresh
 end
 
 local function listItem(sc, text, btnText, fn, order)
