@@ -1,388 +1,122 @@
+--[[ ggh UI library
+  Authentication is external and provider-neutral. Pass opts.KeySystem to ggh:Load
+  when the calling script wants to gate access with its own key system.
+]]
 local ggh = {Version = "1.0"}
 
--- key system settings: change them from your own script before calling ggh:Load()
-ggh.KeySystem = {
-	Enabled    = true,                                    -- turn the key system on / off
-	Mode       = "server",                                -- "server" (worker.js) | "local" (LocalKeys below, for testing only)
-	Api        = "https://key-system.YOURNAME.workers.dev", -- your worker URL, no trailing slash
-	GetKeyUrl  = nil,                                     -- nil = Api .. "/getkey?hwid=<hwid>"
-	Discord    = nil,                                     -- "https://discord.gg/..." shows a copy button
-	SaveFile   = "ggh_key.txt",                           -- where the remembered key is stored
-	MaxFails   = 5,                                       -- wrong keys in a row before the lockout
-	Lockout    = 30,                                      -- lockout seconds
-	AutoFormat = true,                                    -- XXXX-XXXX-XXXX-XXXX while typing
-	LocalKeys  = {},                                      -- local mode: {["ABCD-EFGH-IJKL-MNOP"] = {expires = nil}}  (nil = lifetime, or a unix time)
-}
-
-local function runKeySystem(CONFIG, onDone)
-local Players = game:GetService("Players")
-local TS = game:GetService("TweenService")
-local UIS = game:GetService("UserInputService")
-local Http = game:GetService("HttpService")
-while not Players.LocalPlayer do task.wait() end
-local LP = Players.LocalPlayer
-local okH, HUI = pcall(function() return gethui and gethui() end)
-if not (okH and HUI) then HUI = game:GetService("CoreGui") end
-local G = getgenv and getgenv() or _G
-if G.__KeySystem and G.__KeySystem.Destroy then pcall(G.__KeySystem.Destroy) end
-
--- ===== theme (reads the same file as the hub, so the colours match) =====
-local PRESETS = {
-	Dark     = {bg = "101012", card = "1F1F23", stroke = "333338", text = "F4F4F5", muted = "A1A1AA", primary = "71717A", secondary = "5F5F68"},
-	Midnight = {bg = "0D111A", card = "1A2232", stroke = "2C374D", text = "E6EAF2", muted = "8D99AE", primary = "4F6D9E", secondary = "445E8A"},
-	Indigo   = {bg = "11111C", card = "1F1F33", stroke = "34344F", text = "EAEAF4", muted = "9797B0", primary = "6366A8", secondary = "565993"},
-	Rose     = {bg = "171113", card = "2A1F23", stroke = "443338", text = "F5ECEE", muted = "B09CA2", primary = "A8616F", secondary = "945360"},
-	Plant    = {bg = "0F1411", card = "1D2721", stroke = "303F36", text = "ECF3EE", muted = "94A79B", primary = "5B8A6C", secondary = "4D775D"},
-	Sky      = {bg = "0E1418", card = "1C272F", stroke = "2F404C", text = "EAF2F6", muted = "91A5B2", primary = "4E86A3", secondary = "43748E"},
-	Amber    = {bg = "16130E", card = "29231A", stroke = "43392A", text = "F5F0E6", muted = "AEA28E", primary = "A87F45", secondary = "926E3B"},
-	Crimson  = {bg = "160F10", card = "291C1E", stroke = "432E31", text = "F5EBEC", muted = "B09A9D", primary = "9E4B52", secondary = "894047"},
-}
-local presetName, customP, customS = "Dark", nil, nil
-pcall(function()
-	local t = Http:JSONDecode(readfile("ggh_settings.json"))
-	presetName, customP, customS = t.preset or "Dark", t.primary, t.secondary
-end)
-local P = PRESETS[presetName] or PRESETS.Dark
-local function hex(h, fb) local ok, c = pcall(Color3.fromHex, tostring(h or "")) return ok and c or Color3.fromHex(fb) end
-local C = {bg = hex(P.bg, "101012"), card = hex(P.card, "1F1F23"), stroke = hex(P.stroke, "333338"), text = hex(P.text, "F4F4F5"), muted = hex(P.muted, "A1A1AA"),
-	p1 = hex(customP or P.primary, P.primary), p2 = hex(customS or P.secondary, P.secondary)}
-local WHITE = Color3.new(1, 1, 1)
-local GREEN, RED, AMBER = Color3.fromRGB(48, 209, 88), Color3.fromRGB(255, 69, 58), Color3.fromRGB(255, 159, 10)
-local function onAccent() return (0.3 * C.p1.R + 0.59 * C.p1.G + 0.11 * C.p1.B) > 0.6 and Color3.new(0.08, 0.08, 0.08) or WHITE end
-local function face(w) return Font.new("rbxasset://fonts/families/Montserrat.json", w or Enum.FontWeight.Regular) end
-local MED, SEMI, BOLD = Enum.FontWeight.Medium, Enum.FontWeight.SemiBold, Enum.FontWeight.Bold
-
--- ===== helpers =====
-local alive, conns, Gui, finished = true, {}, nil, false
-local function conn(sig, f) local c = sig:Connect(function(...) pcall(f, ...) end) conns[#conns + 1] = c return c end
-local function destroy()
-	if not alive then return end
-	alive = false
-	for _, c in ipairs(conns) do pcall(c.Disconnect, c) end
-	if Gui then pcall(Gui.Destroy, Gui) end
-	if not finished then finished = true task.defer(onDone, nil) end -- closed without a valid key
-	if G.__KeySystem and G.__KeySystem.Destroy == destroy then G.__KeySystem = nil end
+-- WindUI-style, per-window key system. No global provider or hardcoded service is used.
+ggh.Services = {}
+function ggh:RegisterKeyService(name, service)
+    if type(name) ~= "string" or type(service) ~= "table" then return false end
+    self.Services[name] = service
+    return true
 end
-G.__KeySystem = {Destroy = destroy}
-local function inst(cls, props, parent)
-	local i = Instance.new(cls)
-	for k, v in pairs(props or {}) do i[k] = v end
-	if parent then i.Parent = parent end
-	return i
+local function keyText(v)
+    return tostring(v or ""):gsub("%s+", "")
 end
-local function corner(p, r) inst("UICorner", {CornerRadius = r == "pill" and UDim.new(1, 0) or UDim.new(0, r or 8)}, p) end
-local function rim(p, t) return inst("UIStroke", {Color = WHITE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Transparency = t or 0.8}, p) end
-local function tween(i, t, props, style, dir)
-	local tw = TS:Create(i, TweenInfo.new(t, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out), props)
-	tw:Play()
-	return tw
+local function makeService(entry)
+    if type(entry) ~= "table" then return nil end
+    if type(entry.Verify) == "function" then return entry end
+    local service = ggh.Services[entry.Type]
+    if not service then return nil end
+    if type(service.New) == "function" then
+        local args = entry.Args or {}
+        local ok, result = pcall(service.New, table.unpack(args))
+        if ok and type(result) == "table" then return result end
+        ok, result = pcall(service.New, entry)
+        if ok and type(result) == "table" then return result end
+    end
+    return service
 end
-local function pressable(b)
-	local sc = inst("UIScale", {}, b)
-	conn(b.MouseButton1Down, function() tween(sc, 0.08, {Scale = 0.96}) end)
-	conn(b.MouseButton1Up, function() tween(sc, 0.25, {Scale = 1}, Enum.EasingStyle.Back) end)
-	conn(b.MouseLeave, function() tween(sc, 0.2, {Scale = 1}) end)
-end
-local function copy(text) local f = setclipboard or toclipboard or (Clipboard and Clipboard.set) if f then return pcall(f, text) end return false end
-
--- ===== HWID =====
-local function getHWID()
-	local ok, id = pcall(function()
-		return (gethwid and gethwid()) or (get_hwid and get_hwid()) or game:GetService("RbxAnalyticsService"):GetClientId()
-	end)
-	if ok and id and tostring(id) ~= "" then return tostring(id) end
-	return "UNKNOWN"
-end
-local HWID = getHWID()
-local function maskedHWID() return #HWID > 14 and (HWID:sub(1, 8) .. "••••" .. HWID:sub(-4)) or HWID end
-
--- ===== server / local check =====
-local req = (syn and syn.request) or (http and http.request) or http_request or request or (fluxus and fluxus.request)
-local function post(path, body)
-	if not req then return nil, "Your executor has no HTTP request function." end
-	local ok, res = pcall(req, {Url = CONFIG.Api .. path, Method = "POST", Headers = {["Content-Type"] = "application/json"}, Body = Http:JSONEncode(body)})
-	if not ok or type(res) ~= "table" then return nil, "Could not reach the server." end
-	local ok2, data = pcall(Http.JSONDecode, Http, res.Body or "")
-	if not ok2 or type(data) ~= "table" then return nil, "The server sent a bad answer." end
-	return data
-end
-local function normalize(k) return (tostring(k or ""):gsub("%s", ""):upper()) end
-local function formatKey(t)
-	t = t:upper():gsub("[^%w]", "")
-	t = t:sub(1, 16)
-	local out = {}
-	for i = 1, #t, 4 do out[#out + 1] = t:sub(i, i + 3) end
-	return table.concat(out, "-")
-end
--- returns {ok, msg, left, expires}
-local function validate(key)
-	key = normalize(key)
-	if CONFIG.Mode == "local" then
-		local e = CONFIG.LocalKeys[key]
-		if not e then return {ok = false, msg = "Invalid key."} end
-		if e.hwid and e.hwid ~= HWID then return {ok = false, msg = "This key is bound to another device."} end
-		if e.expires and os.time() > e.expires then return {ok = false, msg = "This key has expired."} end
-		return {ok = true, msg = "Key valid.", left = e.expires and (e.expires - os.time()) or nil, expires = e.expires}
-	end
-	local nonce = Http:GenerateGUID(false)
-	local data, err = post("/check", {key = key, hwid = HWID, nonce = nonce})
-	if not data then return {ok = false, msg = err} end
-	if data.nonce ~= nonce then return {ok = false, msg = "Invalid server response."} end -- a replayed / fake answer
-	return {ok = data.ok == true, msg = data.message or (data.ok and "Key valid." or "Invalid key."), left = data.left, expires = data.expires, code = data.code}
-end
-local function fmtLeft(s)
-	if not s then return "Lifetime" end
-	if s <= 0 then return "expired" end
-	local d, h, m = math.floor(s / 86400), math.floor(s % 86400 / 3600), math.floor(s % 3600 / 60)
-	if d > 0 then return d .. "d " .. h .. "h" elseif h > 0 then return h .. "h " .. m .. "m" end
-	return math.max(m, 1) .. "m"
-end
-local function getKeyLink() return CONFIG.GetKeyUrl or (CONFIG.Api .. "/getkey?hwid=" .. Http:UrlEncode(HWID)) end
-
--- ===== saved key =====
-local function readSaved() local ok, k = pcall(function() return isfile and isfile(CONFIG.SaveFile) and readfile(CONFIG.SaveFile) end) return ok and k and normalize(k) ~= "" and normalize(k) or nil end
-local function writeSaved(k) pcall(function() if k then writefile(CONFIG.SaveFile, k) elseif isfile and isfile(CONFIG.SaveFile) and delfile then delfile(CONFIG.SaveFile) end end) end
-
-local function finish(key, res)
-	local info = {key = key, hwid = HWID, left = res.left, expires = res.expires, t0 = os.time(), saveFile = CONFIG.SaveFile}
-	G.KeyInfo = info
-	finished = true
-	destroy()
-	onDone(info)
-end
-
--- ===== window =====
-local function buildUI(initialMsg)
-	Gui = inst("ScreenGui", {Name = "KS" .. math.random(1e5, 1e6), ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 1000, IgnoreGuiInset = true}, HUI)
-	local dim = inst("Frame", {BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), BorderSizePixel = 0}, Gui)
-	tween(dim, 0.4, {BackgroundTransparency = 0.45})
-	local win = inst("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(440, 340),
-		BackgroundColor3 = C.bg, BackgroundTransparency = 0.06, BorderSizePixel = 0, Active = true}, Gui)
-	corner(win, 16) rim(win, 0.75)
-	inst("UIGradient", {Rotation = 90, Color = ColorSequence.new({ColorSequenceKeypoint.new(0, C.bg:Lerp(WHITE, 0.12)), ColorSequenceKeypoint.new(0.4, C.bg:Lerp(WHITE, 0.04)), ColorSequenceKeypoint.new(1, C.bg)})}, win)
-	local sc = inst("UIScale", {}, win)
-	local cam = workspace.CurrentCamera
-	local base = math.clamp(math.min(cam.ViewportSize.X / 500, cam.ViewportSize.Y / 400), 0.55, 1)
-	sc.Scale = base * 0.9
-	tween(sc, 0.4, {Scale = base}, Enum.EasingStyle.Back)
-
-	-- header: accent bar, title, subtitle, close
-	local header = inst("Frame", {BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 72), Active = true}, win)
-	local bar = inst("Frame", {Position = UDim2.fromOffset(22, 22), Size = UDim2.fromOffset(3, 30), BackgroundColor3 = WHITE, BorderSizePixel = 0}, header)
-	corner(bar, "pill") inst("UIGradient", {Rotation = 90, Color = ColorSequence.new(C.p1, C.p2)}, bar)
-	inst("TextLabel", {Text = CONFIG.Name, FontFace = face(BOLD), TextSize = 17, TextColor3 = C.text, BackgroundTransparency = 1, Position = UDim2.fromOffset(36, 18),
-		Size = UDim2.new(1, -90, 0, 22), TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd}, header)
-	inst("TextLabel", {Text = "Key System  ·  enter your key to continue", FontFace = face(MED), TextSize = 12, TextColor3 = C.muted, BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(36, 41), Size = UDim2.new(1, -90, 0, 16), TextXAlignment = Enum.TextXAlignment.Left}, header)
-	local x = inst("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = WHITE, BackgroundTransparency = 0.88, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -16, 0, 20), Size = UDim2.fromOffset(30, 30)}, header)
-	corner(x, "pill") rim(x, 0.8) pressable(x)
-	for _, r in ipairs({45, -45}) do
-		local l = inst("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(12, 2), Rotation = r, BackgroundColor3 = C.text, BorderSizePixel = 0}, x)
-		corner(l, "pill")
-	end
-	conn(x.MouseEnter, function() tween(x, 0.15, {BackgroundTransparency = 0.7}) end)
-	conn(x.MouseLeave, function() tween(x, 0.2, {BackgroundTransparency = 0.88}) end)
-	conn(x.Activated, function()
-		tween(sc, 0.18, {Scale = base * 0.92}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-		tween(dim, 0.18, {BackgroundTransparency = 1})
-		task.delay(0.2, destroy)
-	end)
-	local div = inst("Frame", {Position = UDim2.fromOffset(22, 72), Size = UDim2.new(1, -44, 0, 1), BackgroundColor3 = WHITE, BackgroundTransparency = 0.55, BorderSizePixel = 0}, win)
-	inst("UIGradient", {Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0.35), NumberSequenceKeypoint.new(1, 1)})}, div)
-
-	-- drag by the header
-	local dragging, dStart, dPos
-	conn(header.InputBegan, function(i)
-		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging, dStart, dPos = true, i.Position, win.Position end
-	end)
-	conn(UIS.InputChanged, function(i)
-		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-			local d = i.Position - dStart
-			win.Position = UDim2.new(dPos.X.Scale, dPos.X.Offset + d.X / sc.Scale, dPos.Y.Scale, dPos.Y.Offset + d.Y / sc.Scale)
-		end
-	end)
-	conn(UIS.InputEnded, function(i)
-		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
-	end)
-
-	local function card(y, h)
-		local f = inst("Frame", {Position = UDim2.fromOffset(22, y), Size = UDim2.new(1, -44, 0, h), BackgroundColor3 = WHITE, BackgroundTransparency = 0.9, BorderSizePixel = 0}, win)
-		corner(f, 12) rim(f, 0.88)
-		return f
-	end
-	local function glassBtn(parent, text, order)
-		local b = inst("TextButton", {Text = text, FontFace = face(SEMI), TextSize = 13, TextColor3 = C.text, AutoButtonColor = false, BackgroundColor3 = WHITE,
-			BackgroundTransparency = 0.86, BorderSizePixel = 0, LayoutOrder = order or 0}, parent)
-		corner(b, "pill") rim(b, 0.7) pressable(b)
-		conn(b.MouseEnter, function() tween(b, 0.18, {BackgroundTransparency = 0.76}) end)
-		conn(b.MouseLeave, function() tween(b, 0.25, {BackgroundTransparency = 0.86}) end)
-		return b
-	end
-
-	-- HWID card
-	local hc = card(88, 50)
-	inst("TextLabel", {Text = "YOUR HWID", FontFace = face(SEMI), TextSize = 10, TextColor3 = C.muted, BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 7),
-		Size = UDim2.new(1, -100, 0, 12), TextXAlignment = Enum.TextXAlignment.Left}, hc)
-	inst("TextLabel", {Text = maskedHWID(), FontFace = face(SEMI), TextSize = 14, TextColor3 = C.text, BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 22),
-		Size = UDim2.new(1, -100, 0, 20), TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd}, hc)
-	local cp = glassBtn(hc, "Copy")
-	cp.AnchorPoint, cp.Position, cp.Size, cp.TextSize = Vector2.new(1, 0.5), UDim2.new(1, -10, 0.5, 0), UDim2.fromOffset(66, 28), 12
-	conn(cp.Activated, function()
-		local ok = copy(HWID)
-		cp.Text = ok and "Copied" or "No clipboard"
-		task.delay(1.5, function() if alive then cp.Text = "Copy" end end)
-	end)
-
-	-- key box
-	local kc = card(148, 48)
-	local kStroke = kc:FindFirstChildOfClass("UIStroke")
-	local box = inst("TextBox", {Text = "", PlaceholderText = "XXXX-XXXX-XXXX-XXXX", PlaceholderColor3 = C.muted, TextColor3 = C.text, FontFace = face(SEMI), TextSize = 15,
-		BackgroundTransparency = 1, ClearTextOnFocus = false, Position = UDim2.fromOffset(16, 0), Size = UDim2.new(1, -32, 1, 0), TextXAlignment = Enum.TextXAlignment.Left}, kc)
-	conn(box.Focused, function() tween(kStroke, 0.2, {Color = C.p1, Transparency = 0.2}) end)
-	conn(box.FocusLost, function(enter)
-		tween(kStroke, 0.25, {Color = WHITE, Transparency = 0.88})
-		if enter and G.__KeySystem and G.__KeySystem.Submit then G.__KeySystem.Submit() end
-	end)
-	local formatting = false
-	conn(box:GetPropertyChangedSignal("Text"), function()
-		if not CONFIG.AutoFormat or formatting then return end
-		local f = formatKey(box.Text)
-		if f ~= box.Text then formatting = true box.Text = f formatting = false end
-	end)
-
-	-- status + indeterminate progress bar
-	local status = inst("TextLabel", {Text = initialMsg or "Paste your key, or press Get Key to receive one.", FontFace = face(MED), TextSize = 12, TextColor3 = initialMsg and RED or C.muted,
-		BackgroundTransparency = 1, Position = UDim2.fromOffset(22, 204), Size = UDim2.new(1, -44, 0, 18), TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd}, win)
-	local track = inst("Frame", {Position = UDim2.fromOffset(22, 228), Size = UDim2.new(1, -44, 0, 3), BackgroundColor3 = WHITE, BackgroundTransparency = 0.9, BorderSizePixel = 0, ClipsDescendants = true}, win)
-	corner(track, "pill")
-	local fill = inst("Frame", {Size = UDim2.fromScale(0.35, 1), Position = UDim2.fromScale(-0.4, 0), BackgroundColor3 = WHITE, BorderSizePixel = 0, Visible = false}, track)
-	corner(fill, "pill") inst("UIGradient", {Color = ColorSequence.new(C.p1, C.p2)}, fill)
-	local function setStatus(text, kind)
-		status.Text = text
-		tween(status, 0.2, {TextColor3 = kind == "ok" and GREEN or kind == "err" and RED or kind == "warn" and AMBER or C.muted})
-	end
-	local loading = false
-	local function setLoading(on)
-		loading = on
-		fill.Visible = on
-		if on then task.spawn(function()
-			while loading and alive do
-				fill.Position = UDim2.fromScale(-0.4, 0)
-				tween(fill, 0.8, {Position = UDim2.fromScale(1, 0)}, Enum.EasingStyle.Sine).Completed:Wait()
-			end
-		end) end
-	end
-	local function shake()
-		task.spawn(function()
-			local p0 = win.Position
-			for _, dx in ipairs({9, -9, 6, -6, 0}) do
-				if not alive then return end
-				tween(win, 0.05, {Position = p0 + UDim2.fromOffset(dx, 0)}, Enum.EasingStyle.Sine).Completed:Wait()
-			end
-		end)
-	end
-
-	-- buttons
-	local row = inst("Frame", {BackgroundTransparency = 1, Position = UDim2.fromOffset(22, 244), Size = UDim2.new(1, -44, 0, 40)}, win)
-	inst("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder}, row)
-	local getBtn = glassBtn(row, "Get Key", 1)
-	getBtn.Size = UDim2.new(0.5, -5, 1, 0)
-	local chk = inst("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = WHITE, BorderSizePixel = 0, LayoutOrder = 2, Size = UDim2.new(0.5, -5, 1, 0)}, row)
-	corner(chk, "pill") pressable(chk) inst("UIGradient", {Color = ColorSequence.new(C.p1, C.p2)}, chk)
-	inst("TextLabel", {Text = "Check Key", FontFace = face(SEMI), TextSize = 13, TextColor3 = onAccent(), BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 2}, chk)
-	conn(chk.MouseEnter, function() tween(chk, 0.18, {BackgroundTransparency = 0.12}) end)
-	conn(chk.MouseLeave, function() tween(chk, 0.25, {BackgroundTransparency = 0}) end)
-
-	-- remember checkbox + discord
-	local remember = readSaved() ~= nil
-	local rb = inst("TextButton", {Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Position = UDim2.fromOffset(22, 298), Size = UDim2.fromOffset(150, 26)}, win)
-	local sq = inst("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(18, 18), BackgroundColor3 = WHITE, BackgroundTransparency = 0.86, BorderSizePixel = 0}, rb)
-	corner(sq, 6) local sqs = rim(sq, 0.6)
-	inst("UIGradient", {Color = ColorSequence.new(C.p1, C.p2)}, sq)
-	local tick = inst("Frame", {BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1)}, sq)
-	local ts = inst("UIScale", {Scale = 0}, tick)
-	for _, d in ipairs({{6, -3, 2, 45}, {11, 2, 0, -45}}) do
-		corner(inst("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, d[2], 0.5, d[3]), Size = UDim2.fromOffset(d[1], 2), Rotation = d[4], BackgroundColor3 = onAccent(), BorderSizePixel = 0}, tick), "pill")
-	end
-	inst("TextLabel", {Text = "Remember my key", FontFace = face(MED), TextSize = 12, TextColor3 = C.muted, BackgroundTransparency = 1, Position = UDim2.fromOffset(26, 0),
-		Size = UDim2.new(1, -26, 1, 0), TextXAlignment = Enum.TextXAlignment.Left}, rb)
-	local sqg = sq:FindFirstChildOfClass("UIGradient")
-	local function paintRem()
-		sqg.Enabled = remember
-		sqs.Enabled = not remember
-		tween(sq, 0.2, {BackgroundTransparency = remember and 0 or 0.86})
-		tween(ts, 0.25, {Scale = remember and 1 or 0}, Enum.EasingStyle.Back)
-	end
-	paintRem()
-	conn(rb.Activated, function() remember = not remember paintRem() end)
-	if CONFIG.Discord and CONFIG.Discord ~= "" then
-		local db = inst("TextButton", {Text = "Copy Discord invite", FontFace = face(SEMI), TextSize = 12, TextColor3 = C.p1:Lerp(WHITE, 0.35), BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0),
-			Position = UDim2.new(1, -22, 0, 298), Size = UDim2.fromOffset(150, 26), TextXAlignment = Enum.TextXAlignment.Right}, win)
-		conn(db.Activated, function()
-			local ok = copy(CONFIG.Discord)
-			setStatus(ok and "Discord invite copied." or ("Discord: " .. CONFIG.Discord), ok and "ok" or "info")
-		end)
-	end
-
-	-- actions
-	local busy, locked, fails = false, false, 0
-	conn(getBtn.Activated, function()
-		local link = getKeyLink()
-		if copy(link) then setStatus("Link copied! Open it in your browser to get a key.", "ok")
-		else setStatus(link, "warn") end
-	end)
-	local function submit()
-		if busy or locked or not alive then return end
-		local key = normalize(box.Text)
-		if key == "" then setStatus("Enter your key first.", "warn") shake() return end
-		busy = true setLoading(true) setStatus("Checking key...", "info")
-		local res = validate(key)
-		if not alive then return end
-		setLoading(false) busy = false
-		if res.ok then
-			fails = 0
-			if remember then writeSaved(key) else writeSaved(nil) end
-			setStatus("Key valid  ·  " .. fmtLeft(res.left) .. " left. Loading...", "ok")
-			task.wait(0.9)
-			if not alive then return end
-			tween(sc, 0.25, {Scale = base * 0.92}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-			tween(dim, 0.25, {BackgroundTransparency = 1})
-			task.wait(0.28)
-			finish(key, res)
-		else
-			fails += 1
-			setStatus(res.msg or "Invalid key.", "err") shake()
-			if fails >= CONFIG.MaxFails then
-				locked = true
-				task.spawn(function()
-					for i = CONFIG.Lockout, 1, -1 do
-						if not alive then return end
-						setStatus("Too many attempts. Try again in " .. i .. "s", "err")
-						task.wait(1)
-					end
-					locked, fails = false, 0
-					if alive then setStatus("You can try again.", "info") end
-				end)
-			end
-		end
-	end
-	G.__KeySystem.Submit = function() task.spawn(submit) end
-	conn(chk.Activated, function() task.spawn(submit) end)
-	if readSaved() then box.Text = readSaved() end
-end
-
--- ===== start: a saved key is checked silently first; the window only opens if that fails =====
-task.spawn(function()
-	local saved = readSaved()
-	local msg
-	if saved then
-		local res = validate(saved)
-		if res.ok then finish(saved, res) return end
-		msg = "Saved key: " .. (res.msg or "invalid")
-	end
-	if alive then buildUI(msg) end
-end)
+local function runWindKeySystem(KS, name)
+    if type(KS) ~= "table" then return true, nil end
+    local verifier = KS.Verify
+    local copier = KS.Copy
+    local apiEntries = type(KS.API) == "table" and KS.API or {}
+    local services = {}
+    for _, entry in ipairs(apiEntries) do
+        local service = makeService(entry)
+        if service then services[#services + 1] = {entry = entry, service = service} end
+    end
+    local keys = type(KS.Key) == "table" and KS.Key or nil
+    local function verify(value, entry)
+        value = keyText(value)
+        if entry and entry.service and type(entry.service.Verify) == "function" then
+            local ok, a, b = pcall(entry.service.Verify, value)
+            if ok then return a == true, b or (a and "Key is valid!" or "Key is invalid!") end
+            return false, "Verification failed."
+        end
+        if type(verifier) == "function" then
+            local ok, a, b = pcall(verifier, value, entry and entry.entry or nil)
+            if ok then return a == true, b or (a and "Key is valid!" or "Key is invalid!") end
+            return false, "Verification failed."
+        end
+        if keys then for _, candidate in ipairs(keys) do if keyText(candidate) == value then return true, "Key is valid!" end end end
+        return false, "Key is invalid."
+    end
+    local function copyLink(entry)
+        local fn = (entry and entry.service and entry.service.Copy) or copier
+        local url = (entry and entry.entry and entry.entry.URL) or KS.URL
+        if type(fn) == "function" then return pcall(fn) end
+        if type(url) == "string" and url ~= "" then
+            local clip = setclipboard or toclipboard
+            if clip then return pcall(clip, url) end
+        end
+        return false
+    end
+    if #services == 0 and type(verifier) ~= "function" and not keys then return false, "KeySystem has no Key, Verify, or API service." end
+    local Players = game:GetService("Players")
+    local UIS = game:GetService("UserInputService")
+    while not Players.LocalPlayer do task.wait() end
+    local parent = (gethui and gethui()) or game:GetService("CoreGui")
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "GGH_WindKey_" .. tostring(math.random(10000, 99999))
+    gui.ResetOnSpawn = false
+    gui.DisplayOrder = 1000
+    gui.Parent = parent
+    local frame = Instance.new("Frame")
+    frame.Size, frame.Position = UDim2.fromOffset(390, 230), UDim2.fromScale(0.5, 0.5)
+    frame.AnchorPoint, frame.BackgroundColor3 = Vector2.new(0.5, 0.5), Color3.fromRGB(28, 28, 32)
+    frame.Parent = gui
+    Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 12)
+    local title = Instance.new("TextLabel")
+    title.Text, title.TextSize, title.TextColor3 = name or "Key System", 18, Color3.new(1,1,1)
+    title.BackgroundTransparency, title.Size, title.Position = 1, UDim2.new(1,-30,0,32), UDim2.fromOffset(15,12)
+    title.TextXAlignment, title.Parent = Enum.TextXAlignment.Left, frame
+    local note = Instance.new("TextLabel")
+    note.Text, note.TextWrapped, note.TextColor3 = tostring(KS.Note or "Enter your key to continue."), true, Color3.fromRGB(180,180,185)
+    note.BackgroundTransparency, note.Size, note.Position = 1, UDim2.new(1,-30,0,38), UDim2.fromOffset(15,48)
+    note.Parent = frame
+    local box = Instance.new("TextBox")
+    box.PlaceholderText, box.ClearTextOnFocus, box.Text = "Enter key", false, ""
+    box.Size, box.Position, box.TextSize = UDim2.new(1,-30,0,34), UDim2.fromOffset(15,94), 14
+    box.BackgroundColor3, box.TextColor3, box.Parent = Color3.fromRGB(45,45,50), Color3.new(1,1,1), frame
+    Instance.new("UICorner", box).CornerRadius = UDim.new(0, 8)
+    local status = Instance.new("TextLabel")
+    status.Text, status.TextColor3 = "", Color3.fromRGB(255,100,100)
+    status.BackgroundTransparency, status.Size, status.Position = 1, UDim2.new(1,-30,0,22), UDim2.fromOffset(15,132)
+    status.TextXAlignment, status.Parent = Enum.TextXAlignment.Left, frame
+    local check = Instance.new("TextButton")
+    check.Text, check.TextColor3, check.BackgroundColor3 = "Verify", Color3.new(1,1,1), Color3.fromRGB(75,95,170)
+    check.Size, check.Position, check.Parent = UDim2.fromOffset(170,34), UDim2.new(1,-185,1,-48), frame
+    Instance.new("UICorner", check).CornerRadius = UDim.new(0, 8)
+    local get = Instance.new("TextButton")
+    get.Text, get.TextColor3, get.BackgroundColor3 = "Copy URL", Color3.new(1,1,1), Color3.fromRGB(65,65,72)
+    get.Size, get.Position, get.Parent = UDim2.fromOffset(170,34), UDim2.fromOffset(15,182), frame
+    Instance.new("UICorner", get).CornerRadius = UDim.new(0, 8)
+    local selected = services[1]
+    if #services > 1 then title.Text = (name or "Key System") .. "  [" .. tostring(selected.entry.Title or selected.entry.Type) .. "]" end
+    local done, result = false, nil
+    get.Activated:Connect(function() copyLink(selected) end)
+    check.Activated:Connect(function()
+        local ok, message = verify(box.Text, selected)
+        status.Text, status.TextColor3 = tostring(message or (ok and "Key is valid!" or "Key is invalid.")), ok and Color3.fromRGB(80,220,120) or Color3.fromRGB(255,100,100)
+        if ok then result = {key = box.Text, provider = selected and selected.entry.Type or "custom"}; done = true end
+    end)
+    box.FocusLost:Connect(function(enter) if enter then check:Activate() end end)
+    while not done and gui.Parent do task.wait() end
+    gui:Destroy()
+    return done, result
 end
 
 local function buildLib(KEY, OPTS)
@@ -418,7 +152,21 @@ local function inst(cls, p, parent) local i = Instance.new(cls) for k, v in pair
 -- settings table: every toggle/slider/choice reads and writes its key here
 local S = {Notify = true, Demo1 = false, Demo2 = true, Speed = 50, Mode = "Normal", Items = {}, Top2 = {},
 	DemoKey = "F", Quality = "Mid", Amount = 5, EspColor = "0A84FF"}
-local function save() end
+local S_FILE = "ggh_values.json"
+local function save()
+	local ok, raw = pcall(Http.JSONEncode, Http, S)
+	if ok then pcall(function() writefile(S_FILE, raw) end) end
+end
+pcall(function()
+	local raw = readfile(S_FILE)
+	local values = Http:JSONDecode(raw)
+	if type(values) == "table" then
+		for k, v in pairs(values) do
+			local t = type(v)
+			if S[k] ~= nil and (t == "string" or t == "number" or t == "boolean" or t == "table") then S[k] = v end
+		end
+	end
+end)
 
 -- ===== UI library (glass) · themes are shared by every ggh hub =====
 -- dark glassmorphism window + soft glass cards + liquid glass pills
@@ -2574,6 +2322,204 @@ task.defer(function()
 end)
 -- end of UI library
 
+
+-- ===== Complete Library Upgrade: ConfigManager, lifecycle, dialogs and utility elements =====
+-- This extension is additive: all legacy methods remain available.
+local function safeName(v)
+	return tostring(v or "default"):gsub("[^%w_%-]", "_"):sub(1, 64)
+end
+local function cloneValue(v, seen)
+	if type(v) ~= "table" then return v end
+	seen = seen or {}
+	if seen[v] then return nil end
+	seen[v] = true
+	local out = {}
+	for k, x in pairs(v) do
+		if type(k) == "string" or type(k) == "number" then out[k] = cloneValue(x, seen) end
+	end
+	return out
+end
+local function validValue(v, depth)
+	depth = depth or 0
+	if depth > 12 then return false end
+	local t = type(v)
+	if t == "nil" or t == "boolean" or t == "number" or t == "string" then return true end
+	if t ~= "table" then return false end
+	for k, x in pairs(v) do
+		if (type(k) ~= "string" and type(k) ~= "number") or not validValue(x, depth + 1) then return false end
+	end
+	return true
+end
+local function protectedCallback(fn, ...)
+	if type(fn) ~= "function" then return true end
+	local ok, err = xpcall(fn, function(e) return debug.traceback(tostring(e), 2) end, ...)
+	if not ok and H and H.notify then task.defer(H.notify, "Callback error", tostring(err), Color3.fromRGB(255, 69, 58)) end
+	return ok, err
+end
+
+local ConfigManager = {}
+ConfigManager.__index = ConfigManager
+function ConfigManager.new(name, defaults)
+	local self = setmetatable({name = safeName(name or "default"), flags = {}, defaults = cloneValue(defaults or {}), errors = {}, version = 1}, ConfigManager)
+	return self
+end
+function ConfigManager:_path(name)
+	local base = "ggh_configs"
+	pcall(function() if isfolder and not isfolder(base) and makefolder then makefolder(base) end end)
+	return base .. "/" .. safeName(name or self.name) .. ".json"
+end
+function ConfigManager:Register(flag, getter, setter, default)
+	if type(flag) ~= "string" or flag == "" then return false, "flag must be a non-empty string" end
+	if type(getter) ~= "function" or type(setter) ~= "function" then return false, "getter and setter are required" end
+	self.flags[flag] = {get = getter, set = setter, default = cloneValue(default)}
+	if default ~= nil and self.defaults[flag] == nil then self.defaults[flag] = cloneValue(default) end
+	return true
+end
+function ConfigManager:Snapshot()
+	local out = {version = self.version, values = {}}
+	for flag, item in pairs(self.flags) do
+		local ok, value = pcall(item.get)
+		if ok and validValue(value) then out.values[flag] = cloneValue(value) end
+	end
+	for flag, value in pairs(self.defaults) do if out.values[flag] == nil then out.values[flag] = cloneValue(value) end end
+	return out
+end
+function ConfigManager:Save(name)
+	local path, data = self:_path(name), self:Snapshot()
+	local ok, encoded = pcall(Http.JSONEncode, Http, data)
+	if not ok then self.errors[#self.errors + 1] = encoded return false, tostring(encoded) end
+	local wrote, err = pcall(function() writefile(path, encoded) end)
+	if not wrote then self.errors[#self.errors + 1] = err return false, tostring(err) end
+	return true
+end
+function ConfigManager:Load(name)
+	local path = self:_path(name)
+	local ok, raw = pcall(function() return readfile(path) end)
+	if not ok or type(raw) ~= "string" then return false, "configuration not found" end
+	local decoded, data = pcall(Http.JSONDecode, Http, raw)
+	if not decoded or type(data) ~= "table" or type(data.values) ~= "table" then return false, "invalid configuration format" end
+	local applied, ignored = 0, 0
+	for flag, value in pairs(data.values) do
+		local item = self.flags[flag]
+		if item and validValue(value) then
+			local good = pcall(item.set, cloneValue(value))
+			if good then applied = applied + 1 else ignored = ignored + 1 end
+		else ignored = ignored + 1 end
+	end
+	return true, {applied = applied, ignored = ignored, version = tonumber(data.version) or 1}
+end
+function ConfigManager:Delete(name)
+	local path = self:_path(name or self.name)
+	local ok, err = pcall(function() if isfile and isfile(path) and delfile then delfile(path) else error("file not found") end end)
+	return ok, ok and nil or tostring(err)
+end
+function ConfigManager:List()
+	local out = {}
+	local ok, files = pcall(function() return listfiles and listfiles("ggh_configs") or {} end)
+	if ok and type(files) == "table" then for _, f in ipairs(files) do local n = tostring(f):match("([^/]+)%.json$") if n then out[#out + 1] = n end end end
+	table.sort(out)
+	return out
+end
+function ConfigManager:Export(name)
+	local ok, encoded = pcall(Http.JSONEncode, Http, self:Snapshot())
+	return ok and encoded or nil, ok and nil or tostring(encoded)
+end
+function ConfigManager:Import(raw)
+	if type(raw) ~= "string" or #raw > 1024 * 1024 then return false, "invalid import" end
+	local ok, data = pcall(Http.JSONDecode, Http, raw)
+	if not ok or type(data) ~= "table" then return false, "invalid JSON" end
+	local values = data.values or data
+	if type(values) ~= "table" then return false, "missing values" end
+	local applied, ignored = 0, 0
+	for flag, value in pairs(values) do
+		local item = self.flags[flag]
+		if item and validValue(value) and pcall(item.set, cloneValue(value)) then applied = applied + 1 else ignored = ignored + 1 end
+	end
+	return true, {applied = applied, ignored = ignored}
+end
+function ConfigManager:Reset()
+	for flag, item in pairs(self.flags) do if item.default ~= nil then pcall(item.set, cloneValue(item.default)) end end
+end
+
+-- Public registration helpers. They can bind any existing or custom control to a flag.
+UI.ConfigManager = ConfigManager.new((OPTS and OPTS.ConfigName) or "default", (OPTS and OPTS.ConfigDefaults) or {})
+UI.register = function(flag, getter, setter, default) return UI.ConfigManager:Register(flag, getter, setter, default) end
+UI.saveConfig = function(name) return UI.ConfigManager:Save(name) end
+UI.loadConfig = function(name) return UI.ConfigManager:Load(name) end
+UI.deleteConfig = function(name) return UI.ConfigManager:Delete(name) end
+UI.listConfigs = function() return UI.ConfigManager:List() end
+UI.exportConfig = function(name) return UI.ConfigManager:Export(name) end
+UI.importConfig = function(raw) return UI.ConfigManager:Import(raw) end
+UI.resetConfig = function() return UI.ConfigManager:Reset() end
+
+-- Bind the library's standard stores without changing existing element signatures.
+local function bindStoreFlag(flag, store, key, default)
+	return UI.ConfigManager:Register(flag, function() return store[key] end, function(v) store[key] = v end, default == nil and store[key] or default)
+end
+UI.bind = function(flag, store, key, default) return bindStoreFlag(flag, store or S, key or flag, default) end
+
+-- lifecycle and window helpers
+H._openHandlers, H._closeHandlers, H._destroyHandlers = {}, {}, {}
+local _shown = WS.setShown
+WS.setShown = function(v)
+	local was = WS.shownTarget ~= false
+	_shown(v)
+	local now = WS.shownTarget ~= false
+	if now and not was then for _, f in ipairs(H._openHandlers) do protectedCallback(f) end end
+	if was and not now then for _, f in ipairs(H._closeHandlers) do protectedCallback(f) end end
+end
+local _unload = H.Unload
+H.Unload = function(...)
+	if not H.alive then return end
+	for _, f in ipairs(H._destroyHandlers) do protectedCallback(f) end
+	return _unload(...)
+end
+UI.onOpen = function(f) if type(f) == "function" then H._openHandlers[#H._openHandlers + 1] = f end end
+UI.onClose = function(f) if type(f) == "function" then H._closeHandlers[#H._closeHandlers + 1] = f end end
+UI.onDestroy = function(f) if type(f) == "function" then H._destroyHandlers[#H._destroyHandlers + 1] = f end end
+UI.setSize = function(w, h) w, h = tonumber(w), tonumber(h) if not w or not h then return false end WS.sizes[WS.mode] = Vector2.new(math.clamp(w, 640, 1400), math.clamp(h, 340, 1000)); WS.user = true; refit(); return true end
+UI.setFullscreen = function(on) WS.mode = on and "big" or "normal"; refit(true) end
+UI.setTitle = function(title) for _, c in ipairs(Top:GetChildren()) do if c:IsA("TextLabel") and c.Position.X.Offset == 34 then c.Text = tostring(title) return true end end return false end
+
+-- Dialogs use the same popup surface as the existing account/avatar windows.
+UI.dialog = function(title, message, buttons)
+	local P, cd = popup(380, title or "Dialog")
+	local body = th(inst("TextLabel", {Text = tostring(message or ""), FontFace = face(), TextSize = 13, TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top, BackgroundTransparency = 1, Position = UDim2.fromOffset(20, 66), Size = UDim2.new(1, -40, 0, 70)}, cd), "TextColor3", "muted")
+	local rowB = inst("Frame", {BackgroundTransparency = 1, Position = UDim2.new(0, 20, 1, -52), Size = UDim2.new(1, -40, 0, 34)}, cd)
+	inst("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Right, Padding = UDim.new(0, 8)}, rowB)
+	for i, spec in ipairs(buttons or {{text = "OK", accent = true}}) do
+		local b, t = pill(rowB, tostring(spec.text or (i == 1 and "OK" or "Cancel")), spec.accent ~= false)
+		b.Size = UDim2.fromOffset(92, 34)
+		b.Activated:Connect(function() protectedCallback(spec.callback, P); if spec.close ~= false then P.close() end end)
+	end
+	cd.Size = UDim2.fromOffset(380, 220)
+	P.open()
+	return P
+end
+UI.popup = function(title, message, seconds, col)
+	local holder, close = toastCard(title or "Notice", message or "", col or C.clay)
+	if seconds ~= false then task.delay(math.clamp(tonumber(seconds) or TH.notifTime or 4, 1, 60), close) end
+	return {close = close, label = holder}
+end
+
+-- Utility elements requested by the upgrade. They are deliberately small and mobile-safe.
+function UI.el:divider() self.n = self.n + 1; local f = inst("Frame", {Size = UDim2.new(1, 0, 0, 8), BackgroundTransparency = 1, LayoutOrder = self.n}, host(self)); divider(f, UDim2.new(0, 12, 0.5, 0), UDim2.new(1, -24, 0, 1)); return f end
+function UI.el:space(px) self.n = self.n + 1; return inst("Frame", {Size = UDim2.new(1, 0, 0, math.clamp(tonumber(px) or 8, 1, 100)), BackgroundTransparency = 1, LayoutOrder = self.n}, host(self)) end
+function UI.el:badge(text, col) local f = row(self, 32); local b = inst("TextLabel", {Text = tostring(text), FontFace = face(SEMI), TextSize = 11, AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 24), Position = UDim2.fromOffset(14, 4), BackgroundColor3 = col or C.clay, TextColor3 = onAccent()}, f); corner(b, "pill"); inst("UIPadding", {PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10)}, b); return b end
+function UI.el:tag(text, col) return self:badge(text, col) end
+function UI.el:code(text) self.n = self.n + 1; local f = row(self, 100); local box = inst("TextBox", {Text = tostring(text or ""), MultiLine = true, ClearTextOnFocus = false, TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top, FontFace = face(), TextSize = 12, BackgroundTransparency = 1, Size = UDim2.new(1, -70, 1, -16), Position = UDim2.fromOffset(14, 8)}, host(self)); local b = pill(f, "Copy", true); b.AnchorPoint = Vector2.new(1, 0); b.Position = UDim2.new(1, -10, 0, 8); b.Size = UDim2.fromOffset(52, 26); b.Activated:Connect(function() local fn = setclipboard or toclipboard; if fn then pcall(fn, box.Text) end end); return box end
+function UI.el:image(url, h) self.n = self.n + 1; local f = row(self, tonumber(h) or 160); local im = inst("ImageLabel", {Image = tostring(url or ""), ScaleType = Enum.ScaleType.Fit, BackgroundTransparency = 1, Size = UDim2.new(1, -16, 1, -16), Position = UDim2.fromOffset(8, 8)}, host(self)); corner(im, 10); return im end
+function UI.el:group(items) self.n = self.n + 1; local f = inst("Frame", {Size = UDim2.new(1, 0, 0, 38), BackgroundTransparency = 1, LayoutOrder = self.n}, host(self)); inst("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6)}, f); for _, item in ipairs(items or {}) do local b = pill(f, tostring(item.text or item[1] or ""), item.accent or item[2]); b.Size = UDim.new(1 / math.max(#items, 1), -6, 1, 0); b.Activated:Connect(function() protectedCallback(item.callback or item[2]) end) end return f end
+function UI.el:table(headers, rows, h) self.n = self.n + 1; local sc = inst("ScrollingFrame", {Size = UDim2.new(1, 0, 0, tonumber(h) or 180), CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, BorderSizePixel = 0, LayoutOrder = self.n}, host(self)); inst("UIListLayout", {Padding = UDim.new(0, 4)}, sc); for _, r in ipairs(rows or {}) do local line = inst("Frame", {Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 0.92, BackgroundColor3 = WHITE}, sc); corner(line, 6); for j, v in ipairs(r) do inst("TextLabel", {Text = tostring(v), TextColor3 = C.text, BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.new((j - 1) / #r, 8, 0, 0), Size = UDim2.new(1 / #r, -12, 1, 0), FontFace = face(), TextSize = 11}, line) end end return sc end
+function UI.el:searchable(text, key, opts, cb, d, store) return self:choice(text, key, opts, cb, d, store, false) end
+function UI.el:filterList(text, items, filter) self.n = self.n + 1; local f = row(self, 180); local q = inst("TextBox", {PlaceholderText = text or "Search", Text = "", Size = UDim2.new(1, -20, 0, 28), Position = UDim2.fromOffset(10, 8), BackgroundTransparency = 0.8, TextColor3 = C.text}, f); local sc = inst("ScrollingFrame", {Position = UDim2.fromOffset(10, 42), Size = UDim2.new(1, -20, 1, -50), AutomaticCanvasSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, BorderSizePixel = 0}, f); inst("UIListLayout", {Padding = UDim.new(0, 3)}, sc); local function paint() for _, c in ipairs(sc:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end; for _, v in ipairs(items or {}) do if q.Text == "" or tostring(v):lower():find(q.Text:lower(), 1, true) then local b = inst("TextButton", {Text = tostring(v), Size = UDim2.new(1, -4, 0, 24), BackgroundTransparency = 0.9, TextColor3 = C.text}, sc); b.Activated:Connect(function() protectedCallback(filter, v) end) end end end; q:GetPropertyChangedSignal("Text"):Connect(paint); paint(); return f end
+
+-- expose optional update checking without downloading or executing anything
+UI.checkUpdate = function(url, cb)
+	if type(url) ~= "string" or not req then return false, "HTTP request unavailable" end
+	task.spawn(function() local ok, res = pcall(req, {Url = url, Method = "GET"}); if ok and type(res) == "table" then protectedCallback(cb, res.Body) else protectedCallback(cb, nil, "request failed") end end); return true
+end
+
 -- ===== public api (what your script gets back from ggh:Load) =====
 local api = {S = S, C = C, UI = UI, Key = KEY}
 local function args(self, ...) if self == api then return ... end return self, ... end -- works as ui:tab() and ui.tab()
@@ -2584,23 +2530,33 @@ function api.hide(...) WS.setShown(false) end
 function api.toggle(...) WS.setShown() end
 function api.unload(...) UI.unload() end
 function api.onUnload(...) local f = args(...) UI.onUnload(f) end
+function api.bind(...) local flag, store, key, default = args(...) return UI.bind(flag, store, key, default) end
+function api.saveConfig(...) local name = args(...) return UI.saveConfig(name) end
+function api.loadConfig(...) local name = args(...) return UI.loadConfig(name) end
+function api.deleteConfig(...) local name = args(...) return UI.deleteConfig(name) end
+function api.listConfigs(...) return UI.listConfigs() end
+function api.exportConfig(...) local name = args(...) return UI.exportConfig(name) end
+function api.importConfig(...) local raw = args(...) return UI.importConfig(raw) end
+function api.resetConfig(...) return UI.resetConfig() end
+function api.onOpen(...) local f = args(...) return UI.onOpen(f) end
+function api.onClose(...) local f = args(...) return UI.onClose(f) end
+function api.onDestroy(...) local f = args(...) return UI.onDestroy(f) end
+function api.setTitle(...) local title = args(...) return UI.setTitle(title) end
+function api.setSize(...) local w, h = args(...) return UI.setSize(w, h) end
+function api.setFullscreen(...) local on = args(...) return UI.setFullscreen(on) end
+function api.dialog(...) local title, message, buttons = args(...) return UI.dialog(title, message, buttons) end
+function api.popup(...) local title, message, seconds, col = args(...) return UI.popup(title, message, seconds, col) end
 return api
 end
 
--- ggh:Load({Name = "My Hub", KeySystem = true/false})   ->  ui   (KeySystem in the table overrides Enabled)
+-- ggh:Load({Name = "My Hub", KeySystem = {Key = {"YOUR_KEY"}, Note = "..."}}) -> ui
 function ggh.Load(a, b)
 	local opts = (a == ggh) and b or a
 	if type(opts) ~= "table" then opts = {} end
-	local KS = ggh.KeySystem
-	local on = KS.Enabled
-	if opts.KeySystem ~= nil then on = opts.KeySystem and true or false end
 	local KEY
-	if on then
-		local cfg = setmetatable({Name = opts.Name or "ggh"}, {__index = KS})
-		local done, info = false, nil
-		runKeySystem(cfg, function(i) info, done = i, true end)
-		while not done do task.wait() end
-		if not info then return nil end
+	if opts.KeySystem then
+		local ok, info = runWindKeySystem(opts.KeySystem, opts.Name or "Key System")
+		if not ok then return nil end
 		KEY = info
 	end
 	return buildLib(KEY, opts)
