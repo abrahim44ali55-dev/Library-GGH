@@ -25,7 +25,7 @@
   Sub = Tab:subtab("Name", {Locked = true, LockMessage = "..."})   Sub:setLocked(false)
   ui:addHashtag(...)  ui:setHashtags({...})  ui:setBackground(link / id / "")  ui:setLanguage("Arabic")  ui:addTranslation("Arabic", {...})
 ]]
-local ggh = {Version = "1.1"}
+local ggh = {Version = "1.2"}
 
 -- WindUI-style, per-window key system. No global provider or hardcoded service is used.
 ggh.Services = {}
@@ -3236,7 +3236,10 @@ function ggh.Load(a, b)
 		if not ok then return nil end
 		KEY = info
 	end
-	return buildLib(KEY, opts)
+	local ui = buildLib(KEY, opts)
+	print("GGH version " .. ggh.Version)
+	if ui then pcall(ui.notify, "GGH", "Version " .. ggh.Version) end
+	return ui
 end
 
 return ggh
