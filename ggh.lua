@@ -1097,11 +1097,19 @@ do
 		size = size or 14
 		local k = size / 14
 		local h = inst("Frame", {BackgroundTransparency = 1, Size = UDim2.fromOffset(size, math.floor(size * 1.25)), Active = false}, parent)
-		local sh = inst("Frame", {Position = UDim2.fromOffset(3 * k, 0), Size = UDim2.fromOffset(8 * k, 9 * k), BackgroundTransparency = 1, BorderSizePixel = 0, Active = false}, h)
+		-- shackle: a tall ring clipped to its top part, so only a clean arch and two legs show
+		local clip = inst("Frame", {BackgroundTransparency = 1, Size = UDim2.fromOffset(14 * k, 8 * k), ClipsDescendants = true, Active = false}, h)
+		local sh = inst("Frame", {Position = UDim2.fromOffset(4.4 * k, 2 * k), Size = UDim2.fromOffset(5.2 * k, 10 * k), BackgroundTransparency = 1, BorderSizePixel = 0, Active = false}, clip)
 		corner(sh, "pill")
-		local st = inst("UIStroke", {Color = WHITE, Thickness = math.max(1.5, 1.8 * k), ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, sh)
-		local body = inst("Frame", {Position = UDim2.fromOffset(0, 7 * k), Size = UDim2.fromOffset(14 * k, 10 * k), BackgroundColor3 = WHITE, BorderSizePixel = 0, Active = false}, h)
-		corner(body, math.floor(2.5 * k))
+		local st = inst("UIStroke", {Color = WHITE, Thickness = math.max(1.5, 1.9 * k), ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, sh)
+		local body = inst("Frame", {Position = UDim2.fromOffset(0.5 * k, 7 * k), Size = UDim2.fromOffset(13 * k, 10 * k), BackgroundColor3 = WHITE, BorderSizePixel = 0, Active = false}, h)
+		corner(body, math.max(2, math.floor(3.2 * k)))
+		-- keyhole
+		local dark = Color3.fromRGB(25, 25, 30)
+		local dot = inst("Frame", {AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 2.4 * k), Size = UDim2.fromOffset(3.4 * k, 3.4 * k), BackgroundColor3 = dark, BorderSizePixel = 0, Active = false}, body)
+		corner(dot, "pill")
+		local stem = inst("Frame", {AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 4.8 * k), Size = UDim2.fromOffset(1.5 * k, 3 * k), BackgroundColor3 = dark, BorderSizePixel = 0, Active = false}, body)
+		corner(stem, "pill")
 		if role then
 			themed[#themed + 1] = {st, "Color", role}
 			th(body, "BackgroundColor3", role)
@@ -1638,7 +1646,10 @@ function UI.el:slider(text, key, min, max, step, cb, d, store, o)
 		relayout()
 	end
 	local dragging, lastTap, lastX = false, 0, -1e6
-	hit.MouseButton1Down:Connect(function(x)
+	-- InputObject.Position shares AbsolutePosition's space (MouseButton1Down's x is shifted by the screen inset)
+	hit.InputBegan:Connect(function(i)
+		if i.UserInputType ~= Enum.UserInputType.MouseButton1 and i.UserInputType ~= Enum.UserInputType.Touch then return end
+		local x = i.Position.X
 		local pg = self.scroller or self.page
 		dragging = true
 		pg.ScrollingEnabled = false
